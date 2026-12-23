@@ -284,6 +284,8 @@ async function parseEpub(buf, addImage) {
       } else chapters.push({ title: mark || headText, blocks });
     }
   }
+  // A volume's title page has nothing to read, so it isn't worth a chapter.
+  const real = chapters.filter(c => c.blocks.some(b => !b.startsWith('<h3>') || b.includes('<img')));
   const meta = t => norm(byTag(opf, t)[0]?.textContent || '');
-  return { title: meta('title'), author: meta('creator'), chapters: chapters.map(c => ({ title: c.title, html: c.blocks.join('') })) };
+  return { title: meta('title'), author: meta('creator'), chapters: real.map(c => ({ title: c.title, html: c.blocks.join('') })) };
 }

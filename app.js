@@ -281,8 +281,12 @@ async function imageUrl(id) {
 async function buildTurn(n, i) {
   const rec = await dbGet('chapters', n.chapters[i].id);
   const prose = h('div', { className: 'prose', html: rec?.html || '<p><em>This chapter is empty.</em></p>' });
-  const first = prose.firstElementChild;
-  if (first?.tagName === 'H3' && prose.children.length > 1 && norm(first.textContent).toLowerCase() === label(n, i).toLowerCase()) first.remove();
+  // The bubble already shows the title; lightnovel-crawler also adds a "#12" heading.
+  for (let e; (e = prose.firstElementChild)?.tagName === 'H3' && prose.children.length > 1;) {
+    const text = norm(e.textContent);
+    if (!/^#\d+$/.test(text) && text.toLowerCase() !== label(n, i).toLowerCase()) break;
+    e.remove();
+  }
   // Images are sized before they are shown, so the scroll position stays put.
   await Promise.all([...prose.querySelectorAll('img')].map(async im => {
     im.src = await imageUrl(im.dataset.img);
@@ -450,6 +454,14 @@ async function store(n, meta, chapters, images = []) {
   return target;
 }
 
+// Lets a newer copy of a novel be added on top of the old one. Image ids differ on every import.
+async function onlyNew(n, chapters) {
+  const key = (title, html) => title + '\n' + html.replace(/data-img="[^"]*"/g, '');
+  const titles = new Map(n.chapters.map(c => [c.id, c.title]));
+  const have = new Set((await dbAll('chapters', n.id)).map(c => key(titles.get(c.id) || '', c.html)));
+  return chapters.filter(c => !have.has(key(c.title, c.html)));
+}
+
 async function importFiles(files, into) {
   let last = null, failed = 0;
   const home = token;
@@ -466,8 +478,11 @@ async function importFiles(files, into) {
       else throw new Error('only EPUB and TXT files can be read');
       if (!book.chapters.length) throw new Error('no text found inside');
       if (!/\.epub$/i.test(file.name) && !book.chapters[0].title) book.chapters[0].title = book.chapters.length > 1 ? 'Front matter' : base;
-      last = await store(into, { ...book, title: book.title || base }, book.chapters, images);
-      toast(`Added ${book.chapters.length} chapter${book.chapters.length > 1 ? 's' : ''} to ${say(last.title)}`);
+      const fresh = into ? await onlyNew(into, book.chapters) : book.chapters;
+      if (!fresh.length) { toast(`${say(into.title)} already has everything in this file`); continue; }
+      const used = images.filter(m => fresh.some(c => c.html.includes(m.id)));
+      last = await store(into, { ...book, title: book.title || base }, fresh, used);
+      toast(`Added ${fresh.length} chapter${fresh.length > 1 ? 's' : ''} to ${say(last.title)}`);
     } catch (e) { failed++; console.error(e); toast(`${say(file.name)}: ${e.message}`); }
   }
   drawSidebar();
