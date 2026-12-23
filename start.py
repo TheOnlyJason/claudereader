@@ -46,21 +46,24 @@ def install(update):
     ready.touch()
 
 
+NOTHING_NEW = 'reader: nothing new'   # printed by crawl.py
+
+
 class Job:
     """One download at a time; it carries on if the page is closed."""
 
-    def __init__(self, url):
+    def __init__(self, url, python=PYTHON, extra=None):
         self.url, self.state, self.message = url, 'running', 'Looking at the page…'
         self.done = self.total = 0
         self.notes, self.file, self.cancelled = [], None, False
         env = {**os.environ, 'LNCRAWL_DATA_PATH': str(DATA), 'NO_COLOR': '1', 'TERM': 'dumb',
-               'COLUMNS': '1000', 'PYTHONUTF8': '1', 'PYTHONUNBUFFERED': '1'}
-        self.proc = subprocess.Popen([str(PYTHON), str(ROOT / 'crawl.py'), url], env=env, cwd=str(ROOT), start_new_session=True,
+               'COLUMNS': '1000', 'PYTHONUTF8': '1', 'PYTHONUNBUFFERED': '1', **(extra or {})}
+        self.proc = subprocess.Popen([str(python), str(ROOT / 'crawl.py'), url], env=env, cwd=str(ROOT), start_new_session=True,
                                      stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         threading.Thread(target=self.follow, daemon=True).start()
 
     def follow(self):
-        log, error = [], ''
+        log, error, nothing_new = [], '', False
         # Universal newlines also split on \r, which is how the progress bars redraw.
         for line in open(self.proc.stdout.fileno(), encoding='utf-8', errors='replace', closefd=False):
             line = line.strip()
@@ -79,6 +82,8 @@ class Job:
                 found = re.search(r'— (.*?)\. Treat', line)
                 self.notes.append('This site isn’t officially supported, so check that nothing is missing'
                                   + (f' ({found[1]})' if found else ''))
+            elif line == NOTHING_NEW:
+                nothing_new = True
             elif re.search(r'No chapters to download|found no chapter', line):
                 error = 'No chapter list found. Use the link to the novel’s main page, the one that lists its chapters.'
             elif not error and re.match(r'(\w+\.)*\w*(Error|Exception)\b.*: .+', line):
@@ -88,6 +93,8 @@ class Job:
         (DATA / 'last-download.log').write_text('\n'.join(log), encoding='utf-8')
         if self.cancelled:
             self.state = 'cancelled'
+        elif nothing_new:
+            self.state = 'none'
         elif self.file and self.file.is_file():
             self.state = 'done'
         else:

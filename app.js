@@ -42,39 +42,9 @@ function toast(msg, label, fn) {
   toastTimer = setTimeout(() => t.classList.remove('show'), label ? 7000 : 3500);
 }
 
-/* ---------- Storage (IndexedDB) ---------- */
-// novels:   { id, title, author, starred, opened, pos: { i, f }, chapters: [{ id, title }] }
-//           downloaded ones also have source (the link) and got (every chapter title received from it)
-// chapters: { id, novel, html }      images: { id, novel, blob }
-
-const dbReady = new Promise((ok, fail) => {
-  const r = indexedDB.open('reader', 1);
-  r.onupgradeneeded = () => {
-    r.result.createObjectStore('novels', { keyPath: 'id' });
-    for (const s of ['chapters', 'images']) r.result.createObjectStore(s, { keyPath: 'id' }).createIndex('novel', 'novel');
-  };
-  r.onsuccess = () => ok(r.result);
-  r.onerror = () => fail(r.error);
-});
-const ask = r => new Promise((ok, fail) => { r.onsuccess = () => ok(r.result); r.onerror = () => fail(r.error); });
-const dbGet = async (s, id) => ask((await dbReady).transaction(s).objectStore(s).get(id));
-const dbAll = async (s, novel) => {
-  const st = (await dbReady).transaction(s).objectStore(s);
-  return ask(novel ? st.index('novel').getAll(novel) : st.getAll());
-};
-// Runs `fn(store)` in one all-or-nothing transaction.
-async function dbWrite(fn) {
-  const tx = (await dbReady).transaction(['novels', 'chapters', 'images'], 'readwrite');
-  const done = new Promise((ok, fail) => { tx.oncomplete = ok; tx.onerror = tx.onabort = () => fail(tx.error || new Error('could not save')); });
-  fn(s => tx.objectStore(s));
-  return done;
-}
-const saveNovel = n => dbWrite(s => s('novels').put(n));
-function dropNovelData(s, id) {
-  s('novels').delete(id);
-  for (const name of ['chapters', 'images'])
-    s(name).index('novel').openCursor(id).onsuccess = e => { const c = e.target.result; if (c) { c.delete(); c.continue(); } };
-}
+// A novel is { id, title, author, starred, opened, pos: { i, f }, chapters: [{ id, title }] }; downloaded
+// ones also have `source` (the link) and `got` (every chapter title received from it). See store.js for saving.
+let lib;
 
 /* ---------- State ---------- */
 
@@ -131,8 +101,9 @@ function openSettings() {
     h('div', { className: 'set' }, 'Library backup', h('div', { style: 'display:flex;gap:8px' },
       h('button', { className: 'btn', type: 'button', textContent: 'Save backup', onclick: () => saveBackup().catch(oops) }),
       h('button', { className: 'btn', type: 'button', textContent: 'Restore', onclick: () => { d.close(); pickFiles('.json', null); } }))),
+    onCloud ? h('div', { className: 'set' }, 'Account', h('button', { className: 'btn', type: 'button', textContent: 'Sign out', onclick: async () => { flush(); await lib.signOut(); location.reload(); } })) : null,
     h('div', { className: 'row' }, h('button', { className: 'btn go', type: 'button', textContent: 'Done', onclick: () => d.close() })),
-  ]);
+  ].filter(Boolean));
 }
 
 /* ---------- Dialogs and menus ---------- */
@@ -183,17 +154,17 @@ function menu(anchor, items) {
   m.firstChild.focus({ focusVisible: false });
 }
 const novelMenu = (anchor, n) => menu(anchor, [
-  [I.star, n.starred ? 'Unstar' : 'Star', async () => { n.starred = !n.starred; await saveNovel(n); drawSidebar(); }],
+  [I.star, n.starred ? 'Unstar' : 'Star', async () => { n.starred = !n.starred; await lib.save(n); drawSidebar(); }],
   [I.edit, 'Rename', () => rename(n)],
   [I.file, 'Add chapters from file', () => pickFiles('.epub,.txt,.md', n)],
   ...(n.source && online ? [[I.up, 'Check for new chapters', () => download(n.source).catch(oops)]] : []),
-  [I.trash, 'Delete', () => confirmBox('Delete novel?', `“${n.title}” and its ${n.chapters.length} chapters will be removed from this browser.`, 'Delete', async () => {
-    await dbWrite(s => dropNovelData(s, n.id));
+  [I.trash, 'Delete', () => confirmBox('Delete novel?', `“${n.title}” and its ${n.chapters.length} chapters will be removed${onCloud ? '' : ' from this browser'}.`, 'Delete', async () => {
+    await lib.drop(n);
     novels = novels.filter(x => x !== n);
     if (cur === n) goHome(); else drawSidebar();
   }), true],
 ]);
-const rename = n => promptBox('Rename novel', n.title, async t => { n.title = t; await saveNovel(n); drawSidebar(); drawHeader(); });
+const rename = n => promptBox('Rename novel', n.title, async t => { n.title = t; await lib.save(n); drawSidebar(); drawHeader(); });
 
 /* A filterable list in a dialog: used for finding novels and picking chapters. */
 function listBox(title, placeholder, count, row, open, start = 0) {
@@ -271,17 +242,17 @@ function goHome() {
 
 /* ---------- Reading ---------- */
 
-async function imageUrl(id) {
+async function imageUrl(n, id) {
   if (!imgUrls.has(id)) {
-    const rec = await dbGet('images', id);
-    if (!rec) return '';
-    if (!imgUrls.has(id)) imgUrls.set(id, URL.createObjectURL(rec.blob));
+    const blob = await lib.image(n, id);
+    if (!blob) return '';
+    if (!imgUrls.has(id)) imgUrls.set(id, URL.createObjectURL(blob));
   }
   return imgUrls.get(id);
 }
 
 async function buildTurn(n, i) {
-  const rec = await dbGet('chapters', n.chapters[i].id);
+  const rec = await lib.chapter(n.chapters[i].id);
   const prose = h('div', { className: 'prose', html: rec?.html || '<p><em>This chapter is empty.</em></p>' });
   // The bubble already shows the title; lightnovel-crawler also adds a "#12" heading.
   for (let e; (e = prose.firstElementChild)?.tagName === 'H3' && prose.children.length > 1;) {
@@ -291,7 +262,7 @@ async function buildTurn(n, i) {
   }
   // Images are sized before they are shown, so the scroll position stays put.
   await Promise.all([...prose.querySelectorAll('img')].map(async im => {
-    im.src = await imageUrl(im.dataset.img);
+    im.src = await imageUrl(n, im.dataset.img);
     await im.decode().catch(() => {});
   }));
   const turn = h('section', { className: 'turn' },
@@ -339,7 +310,7 @@ async function openNovel(n, pos = n.pos) {
   n.opened = Date.now();
   drawSidebar();
   drawHeader();
-  await saveNovel(n);
+  lib.savePos(n).catch(oops);
   const turn = n.chapters.length ? await buildTurn(n, i) : null;
   await document.fonts.ready;
   if (mine !== token) return;
@@ -388,13 +359,13 @@ function setPos(pos) {
   cur.pos = pos;
   if (moved) drawHeader();
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(flush, 400);
+  saveTimer = setTimeout(flush, lib.saveDelay);
 }
 function flush() {
   if (!saveTimer) return;
   clearTimeout(saveTimer);
   saveTimer = 0;
-  if (cur) saveNovel(cur).catch(oops);
+  if (cur) lib.savePos(cur).catch(oops);
 }
 let ticking = false;
 scroller.onscroll = () => {
@@ -420,7 +391,7 @@ addEventListener('resize', () => {
 function editChapter(n, i, rec) {
   const title = h('input', { className: 'field', value: label(n, i), ariaLabel: 'Chapter title' });
   const body = h('div', { className: 'edit prose', contentEditable: 'true', html: rec?.html || '', role: 'textbox', ariaLabel: 'Chapter text' });
-  body.querySelectorAll('img').forEach(async im => { im.src = await imageUrl(im.dataset.img); });
+  body.querySelectorAll('img').forEach(async im => { im.src = await imageUrl(n, im.dataset.img); });
   body.onpaste = e => {  // pasted markup is cleaned before it enters the page
     e.preventDefault();
     const html = e.clipboardData.getData('text/html');
@@ -428,13 +399,13 @@ function editChapter(n, i, rec) {
   };
   dialog('Edit chapter', d => [title, body, buttons(d, 'Save', async () => {
     n.chapters[i].title = title.value.trim();
-    await dbWrite(s => { s('chapters').put({ id: n.chapters[i].id, novel: n.id, html: cleanHtml(body.innerHTML) }); s('novels').put(n); });
+    await lib.add(n, [{ id: n.chapters[i].id, html: cleanHtml(body.innerHTML) }], []);
     if (cur === n) await openNovel(n);
   })], true);
 }
 const deleteChapter = (n, i) => confirmBox('Delete chapter?', `“${label(n, i)}” will be removed.`, 'Delete', async () => {
   const [gone] = n.chapters.splice(i, 1);
-  await dbWrite(s => { s('chapters').delete(gone.id); s('novels').put(n); });
+  await lib.dropChapter(n, gone.id);
   if (cur === n) await openNovel(n, { i: Math.min(i, n.chapters.length - 1), f: 0 });
 });
 
@@ -454,14 +425,9 @@ async function store(n, meta, chapters, images = [], extra = {}) {
     if (at < i) i++;
   });
   const updated = { ...target, ...extra, pos: { ...target.pos, i }, chapters: list };
-  await dbWrite(s => {
-    for (const c of added) s('chapters').put({ id: c.id, novel: target.id, html: c.html });
-    for (const m of images) s('images').put({ ...m, novel: target.id });
-    s('novels').put(updated);
-  });
+  await lib.add(updated, added, images);
   Object.assign(target, updated);
   if (!n) novels.push(target);
-  navigator.storage?.persist?.();
   return target;
 }
 
@@ -469,7 +435,7 @@ async function store(n, meta, chapters, images = [], extra = {}) {
 async function onlyNew(n, chapters) {
   const key = (title, html) => title + '\n' + html.replace(/data-img="[^"]*"/g, '');
   const titles = new Map(n.chapters.map(c => [c.id, c.title]));
-  const have = new Set((await dbAll('chapters', n.id)).map(c => key(titles.get(c.id) || '', c.html)));
+  const have = new Set((await lib.chapters(n)).map(c => key(titles.get(c.id) || '', c.html)));
   return chapters.filter(c => !have.has(key(c.title, c.html)));
 }
 
@@ -502,20 +468,14 @@ async function importFiles(files, into) {
   else if (last && files.length === 1) await openNovel(last);
   else if (!cur) goHome();
 }
-/* Downloading from a link needs start.py, which runs lightnovel-crawler. */
+/* Downloading from a link: start.py does it on this computer, a GitHub job does it for the website. */
 
 let online = false, working = false;
 const isLink = t => /^https?:\/\/\S+$/i.test(t);
-async function api(method, body) {
-  const r = await fetch('/api/job', { method, ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) });
-  const data = await r.json();
-  if (!r.ok) throw new Error(data.error);
-  return data;
-}
 
 async function download(url) {
   if (working) return toast('Another download is still running.');
-  await api('POST', { url });
+  await lib.jobs.start(url);
   await follow();
 }
 
@@ -524,29 +484,32 @@ const follow = () => navigator.locks.request('download', { ifAvailable: true }, 
   if (!lock) return;
   working = true;
   const bar = $('#job'), text = h('span', { textContent: 'Starting…' });
-  bar.replaceChildren(h('i', { html: I.spark }), text, h('button', { className: 'btn', type: 'button', textContent: 'Cancel', onclick: () => api('DELETE').catch(oops) }));
+  bar.replaceChildren(h('i', { html: I.spark }), text, h('button', { className: 'btn', type: 'button', textContent: 'Cancel', onclick: () => lib.jobs.clear().catch(oops) }));
   bar.hidden = false;
   try {
     for (;;) {
-      const { job } = await api('GET');
+      const job = await lib.jobs.get();
       if (!job || job.state === 'cancelled') return toast('Download cancelled');
       text.textContent = job.message + (job.total ? ` · ${job.done} of ${job.total}` : '');
-      if (job.state === 'failed') { await api('DELETE'); return dialog('Download failed', d => [h('p', { textContent: job.message }),
+      if (job.state === 'failed') { await lib.jobs.clear(); return dialog('Download failed', d => [h('p', { textContent: job.message }),
         h('div', { className: 'row' }, h('button', { className: 'btn go', type: 'button', textContent: 'OK', onclick: () => d.close() }))]); }
-      if (job.state === 'done') { text.textContent = 'Adding to your library…'; await receive(job); return await api('DELETE'); }
-      await new Promise(ok => setTimeout(ok, 700));
+      if (job.state === 'done') { text.textContent = 'Adding to your library…'; await receive(job); return await lib.jobs.clear(); }
+      if (job.state === 'none') { toast('No new chapters'); return await lib.jobs.clear(); }
+      await new Promise(ok => setTimeout(ok, lib.jobs.wait));
     }
   } finally { working = false; bar.hidden = true; }
 });
 
 async function receive(job) {
   const images = [];
-  const buf = await (await fetch('/api/file')).arrayBuffer();
+  const buf = await lib.jobs.file(job);
   const book = await parseEpub(buf, blob => { const id = uid(); images.push({ id, blob }); return id; });
   const old = novels.find(n => n.source === job.url);
   // Compare titles with what the link gave before, so chapters you renamed, edited or deleted don't come back.
   const left = [...(old?.got || [])];
-  const fresh = book.chapters.map((c, k) => ({ ...c, after: book.chapters[k - 1]?.title }))
+  // An online update holds only the missing chapters, so it comes with the full running order.
+  const order = job.titles?.length ? job.titles.map(norm) : book.chapters.map(c => c.title);
+  const fresh = book.chapters.map(c => ({ ...c, after: order[order.indexOf(c.title) - 1] }))
     .filter(c => { const k = left.indexOf(c.title); if (k >= 0) left.splice(k, 1); return k < 0; });
   const count = fresh.length === 1 ? '1 chapter' : `${fresh.length} chapters`;
   if (fresh.length || !old) {
@@ -572,9 +535,9 @@ async function saveBackup() {
   flush();
   const parts = ['{"reader":1,"novels":['];
   for (const [k, n] of novels.entries()) {
-    const images = await Promise.all((await dbAll('images', n.id)).map(async m => ({
+    const images = await Promise.all((await lib.images(n)).map(async m => ({
       id: m.id, data: await new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = no; r.readAsDataURL(m.blob); }) })));
-    const chapters = (await dbAll('chapters', n.id)).map(({ id, html }) => ({ id, html }));
+    const chapters = (await lib.chapters(n)).map(({ id, html }) => ({ id, html }));
     parts.push(new Blob([(k ? ',' : '') + JSON.stringify({ novel: n, chapters, images })]));
   }
   parts.push(']}');
@@ -589,17 +552,12 @@ async function restoreBackup(text) {
   for (const b of data.novels) {
     const images = b.images.map(m => {
       const [head, body] = m.data.split(',');
-      return { id: m.id, novel: b.novel.id, blob: new Blob([Uint8Array.from(atob(body || ''), c => c.charCodeAt(0))], { type: head.slice(5).split(';')[0] }) };
+      return { id: m.id, blob: new Blob([Uint8Array.from(atob(body || ''), c => c.charCodeAt(0))], { type: head.slice(5).split(';')[0] }) };
     });
-    const chapters = b.chapters.map(c => ({ id: c.id, novel: b.novel.id, html: cleanHtml(c.html) }));
-    await dbWrite(s => {
-      dropNovelData(s, b.novel.id);   // same novel: the backup wins
-      s('novels').put(b.novel);
-      chapters.forEach(c => s('chapters').put(c));
-      images.forEach(m => s('images').put(m));
-    });
+    const chapters = b.chapters.map(c => ({ id: c.id, html: cleanHtml(c.html) }));
+    await lib.replace(b.novel, chapters, images);   // same novel: the backup wins
   }
-  novels = await dbAll('novels');
+  novels = await lib.novels();
   goHome();
   toast(`Restored ${data.novels.length} novel${data.novels.length === 1 ? '' : 's'}`);
 }
@@ -721,14 +679,55 @@ addEventListener('drop', e => {
   importFiles([...e.dataTransfer.files], cur).catch(oops);
 });
 
+const signIn = () => new Promise(done => {
+  const email = h('input', { className: 'field', type: 'email', placeholder: 'Email', ariaLabel: 'Email', autocomplete: 'username', required: true });
+  const pass = h('input', { className: 'field', type: 'password', placeholder: 'Password', ariaLabel: 'Password', autocomplete: 'current-password', required: true });
+  const go = h('button', { className: 'btn go', textContent: 'Sign in' }), error = h('p', { className: 'danger', role: 'alert' });
+  const form = h('form', { id: 'login', html: I.spark }, h('h1', { textContent: 'Reader' }), email, pass, go, error);
+  form.onsubmit = async e => {
+    e.preventDefault();
+    go.disabled = true;
+    error.textContent = '';
+    try { await lib.signIn(email.value, pass.value); form.remove(); done(); }
+    catch (err) { error.textContent = err.message; go.disabled = false; }
+  };
+  document.body.classList.add('signed-out');
+  document.body.append(form);
+  email.focus();
+});
+
+// Another device may have read on since this tab was last used.
+let hiddenAt = 0;
+document.addEventListener('visibilitychange', async () => {
+  if (!onCloud || !lib || document.body.classList.contains('signed-out')) return;
+  if (document.hidden) { hiddenAt = Date.now(); return; }
+  if (Date.now() - hiddenAt < 30000 || working || document.querySelector('dialog')) return;
+  const mine = token;
+  try {
+    const latest = await lib.novels();
+    if (mine !== token || saveTimer) return;
+    const old = cur, now = old && latest.find(n => n.id === old.id);
+    novels = latest;
+    if (!old) { if (!input.value) goHome(); else drawSidebar(); }
+    else if (!now) goHome();
+    else if (now.pos.i !== old.pos.i || Math.abs(now.pos.f - old.pos.f) > 0.001 || now.chapters.length !== old.chapters.length) await openNovel(now);
+    else { cur = Object.assign(now, { pos: old.pos }); drawSidebar(); }
+  } catch { /* offline: keep what is on screen */ }
+});
+
 (async () => {
   document.body.classList.add('home');
   if (small()) document.body.classList.add('closed');
   applyPrefs();
-  novels = await dbAll('novels');
-  const job = location.protocol === 'file:' ? null : await api('GET').catch(() => null);
-  online = job?.reader === 1;
+  if (onCloud) {
+    await new Promise((ok, fail) => document.head.append(h('script', { src: 'vendor/supabase.js', onload: ok, onerror: () => fail(new Error('could not load')) })));
+    lib = cloudStore();
+    if (!await lib.user()) await signIn();
+    document.body.classList.remove('signed-out');
+  } else lib = localStore();
+  novels = await lib.novels();
+  online = await lib.canDownload();
   const n = novels.find(n => n.id === location.hash.slice(1));
   if (n) await openNovel(n); else goHome();
-  if (job?.job) follow().catch(oops);
+  if (online && await lib.jobs.get()) follow().catch(oops);
 })().catch(oops);

@@ -113,6 +113,13 @@ body:not(.closed) #expand { display: none; }
 .home #send { margin-left: auto; }
 .home #chips { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 8px; }
 
+/* Sign in */
+.signed-out > :not(#login, #toast) { display: none; }
+#login { margin: auto; width: min(340px, calc(100vw - 40px)); display: grid; gap: 12px; }
+#login .spark { width: 40px; height: 40px; margin: 0 auto; }
+#login h1 { font: 400 32px var(--serif); text-align: center; margin: 0 0 12px; }
+#login p { margin: 0; text-align: center; }
+
 /* Popups */
 .menu, #matches { background: var(--raised); border: 1px solid var(--line); border-radius: 12px; padding: 6px; box-shadow: 0 6px 24px #00000024; }
 .menu { position: fixed; z-index: 30; min-width: 190px; max-width: 280px; }

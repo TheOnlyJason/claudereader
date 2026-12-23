@@ -1,5 +1,9 @@
 """Runs lightnovel-crawler for start.py, with guessing turned on for sites it has no crawler for."""
+import json
+import os
 import sys
+from collections import Counter
+from pathlib import Path
 
 from lncrawl.context import ctx
 from lncrawl.templates.generic import GenericCrawler
@@ -28,9 +32,33 @@ def common_ancestor(self, anchors):
 
 GenericCrawler._ancestor = common_ancestor
 
+
+def skip_known(exchange):
+    # The online downloader starts from an empty disk each time. `exchange` holds the titles
+    # already in the library, and is replaced by the novel's full list of titles in order.
+    have = Counter(json.loads(exchange.read_text(encoding='utf-8')))
+
+    def missing(novel_id, **_):
+        ids, titles = [], []
+        for chapter in ctx.chapters.list(novel_id=novel_id):
+            title = ' '.join(chapter.title.split())
+            titles.append(title)
+            if have[title]:
+                have[title] -= 1
+            else:
+                ids.append(chapter.id)
+        exchange.write_text(json.dumps(titles), encoding='utf-8')
+        if titles and not ids:
+            print('reader: nothing new', flush=True)
+        return ids
+
+    ctx.chapters.list_ids = missing
+
 if __name__ == '__main__':
     from lncrawl import main
 
+    if os.environ.get('READER_EXCHANGE'):
+        skip_known(Path(os.environ['READER_EXCHANGE']))
     ctx.config.crawler.generic_fallback = True
     sys.argv = ['lncrawl', 'crawl', '--noin', '--all', '-f', 'epub', '--', sys.argv[1]]
     main()

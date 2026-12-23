@@ -2,7 +2,24 @@
 
 A personal light novel reader laid out like a chat app: each novel is a conversation in the sidebar, each chapter is a message.
 
-## Use it
+It runs in two ways, each with its own library:
+
+- **Online:** a private website. The library is in Supabase and downloads run on GitHub, so nothing is kept on your computer.
+- **On this computer:** `python3 start.py`. The library is in your browser.
+
+## Online
+
+Set up once:
+
+1. **Website:** GitHub repository → Settings → Pages → Deploy from a branch → `claude/serene-newton-bc2lx4`, `/ (root)`. It appears at <https://theonlyjason.github.io/claudereader/>.
+2. **Account:** Supabase → Authentication → Users → Add user → Create new user, with Auto Confirm User on. Only one account can ever exist.
+3. **Downloads:** make a [fine-grained GitHub token](https://github.com/settings/personal-access-tokens/new) for this repository only, with the Actions permission set to Read and write. Save it in Supabase → Edge Functions → Secrets as `GH_TOKEN`. When it expires, replace it there.
+
+Paste a link and press Enter. You can close the page; the novel is added the next time you open the reader. Some sites block requests from cloud servers. For those, download with `start.py`, then move the novel over with Settings → Save backup and Restore.
+
+This repository is public, but it only holds the code. Supabase pauses free projects after about a week without use; resume it from its dashboard.
+
+## On this computer
 
 On Linux, with Python 3.9 or newer:
 
@@ -33,14 +50,18 @@ python3 start.py --update
 
 This is for personal copies of things you have legitimate access to; check a site's terms.
 
-## Where the library lives
+## Backups
 
-Everything is stored in the browser you use (IndexedDB), so clearing its site data deletes the library, and another browser or device starts empty. Settings → Library backup saves everything to one file and restores it elsewhere.
+Settings → Library backup saves everything to one file, and restores it in either version. On this computer the library is in the browser's storage, so clearing site data deletes it.
 
 ## Code
 
 - `start.py`: local server that runs downloads; only reachable from this computer
 - `crawl.py`: runs lightnovel-crawler, with a fix for unsupported sites
 - `import.js`: EPUB, TXT and paste parsing, and HTML clean-up
-- `app.js`: storage and interface
+- `app.js`: interface
+- `store.js`: saves the library in the browser or in Supabase
+- `worker.py`, `.github/workflows/download.yml`: the online downloader
+- `supabase/functions/`: starts online downloads and receives their results
+- `vendor/`: the Supabase client library (MIT)
 - `fonts/`: Source Serif 4 (SIL Open Font License)
