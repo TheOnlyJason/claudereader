@@ -44,6 +44,7 @@ function toast(msg, label, fn) {
 
 /* ---------- Storage (IndexedDB) ---------- */
 // novels:   { id, title, author, starred, opened, pos: { i, f }, chapters: [{ id, title }] }
+//           downloaded ones also have source (the link) and got (every chapter title received from it)
 // chapters: { id, novel, html }      images: { id, novel, blob }
 
 const dbReady = new Promise((ok, fail) => {
@@ -185,6 +186,7 @@ const novelMenu = (anchor, n) => menu(anchor, [
   [I.star, n.starred ? 'Unstar' : 'Star', async () => { n.starred = !n.starred; await saveNovel(n); drawSidebar(); }],
   [I.edit, 'Rename', () => rename(n)],
   [I.file, 'Add chapters from file', () => pickFiles('.epub,.txt,.md', n)],
+  ...(n.source && online ? [[I.up, 'Check for new chapters', () => download(n.source).catch(oops)]] : []),
   [I.trash, 'Delete', () => confirmBox('Delete novel?', `“${n.title}” and its ${n.chapters.length} chapters will be removed from this browser.`, 'Delete', async () => {
     await dbWrite(s => dropNovelData(s, n.id));
     novels = novels.filter(x => x !== n);
@@ -439,16 +441,25 @@ const deleteChapter = (n, i) => confirmBox('Delete chapter?', `“${label(n, i)}
 /* ---------- Adding novels and chapters ---------- */
 
 // Adds to `n`, or creates a novel when `n` is null.
-async function store(n, meta, chapters, images = []) {
+async function store(n, meta, chapters, images = [], extra = {}) {
   const target = n || { id: uid(), title: meta.title || 'Untitled novel', author: meta.author || '', starred: false, opened: Date.now(), pos: { i: 0, f: 0 }, chapters: [] };
   const added = chapters.map(c => ({ id: uid(), title: c.title, html: c.html }));
-  const updated = { ...target, chapters: [...target.chapters, ...added.map(({ id, title }) => ({ id, title }))] };
+  const list = [...target.chapters];
+  let i = target.pos.i;
+  added.forEach(({ id, title }, k) => {
+    // `after` puts a chapter that failed to download last time back where it belongs.
+    const at = chapters[k].after === undefined ? -1 : list.findLastIndex(c => c.title === chapters[k].after);
+    if (at < 0) return void list.push({ id, title });
+    list.splice(at + 1, 0, { id, title });
+    if (at < i) i++;
+  });
+  const updated = { ...target, ...extra, pos: { ...target.pos, i }, chapters: list };
   await dbWrite(s => {
     for (const c of added) s('chapters').put({ id: c.id, novel: target.id, html: c.html });
     for (const m of images) s('images').put({ ...m, novel: target.id });
     s('novels').put(updated);
   });
-  target.chapters = updated.chapters;
+  Object.assign(target, updated);
   if (!n) novels.push(target);
   navigator.storage?.persist?.();
   return target;
@@ -491,6 +502,64 @@ async function importFiles(files, into) {
   else if (last && files.length === 1) await openNovel(last);
   else if (!cur) goHome();
 }
+/* Downloading from a link needs start.py, which runs lightnovel-crawler. */
+
+let online = false, working = false;
+const isLink = t => /^https?:\/\/\S+$/i.test(t);
+async function api(method, body) {
+  const r = await fetch('/api/job', { method, ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) });
+  const data = await r.json();
+  if (!r.ok) throw new Error(data.error);
+  return data;
+}
+
+async function download(url) {
+  if (working) return toast('Another download is still running.');
+  await api('POST', { url });
+  await follow();
+}
+
+// Waits for the running download and adds it to the library. Also picks it up again after a reload.
+const follow = () => navigator.locks.request('download', { ifAvailable: true }, async lock => {
+  if (!lock) return;
+  working = true;
+  const bar = $('#job'), text = h('span', { textContent: 'Starting…' });
+  bar.replaceChildren(h('i', { html: I.spark }), text, h('button', { className: 'btn', type: 'button', textContent: 'Cancel', onclick: () => api('DELETE').catch(oops) }));
+  bar.hidden = false;
+  try {
+    for (;;) {
+      const { job } = await api('GET');
+      if (!job || job.state === 'cancelled') return toast('Download cancelled');
+      text.textContent = job.message + (job.total ? ` · ${job.done} of ${job.total}` : '');
+      if (job.state === 'failed') { await api('DELETE'); return dialog('Download failed', d => [h('p', { textContent: job.message }),
+        h('div', { className: 'row' }, h('button', { className: 'btn go', type: 'button', textContent: 'OK', onclick: () => d.close() }))]); }
+      if (job.state === 'done') { text.textContent = 'Adding to your library…'; await receive(job); return await api('DELETE'); }
+      await new Promise(ok => setTimeout(ok, 700));
+    }
+  } finally { working = false; bar.hidden = true; }
+});
+
+async function receive(job) {
+  const images = [];
+  const buf = await (await fetch('/api/file')).arrayBuffer();
+  const book = await parseEpub(buf, blob => { const id = uid(); images.push({ id, blob }); return id; });
+  const old = novels.find(n => n.source === job.url);
+  // Compare titles with what the link gave before, so chapters you renamed, edited or deleted don't come back.
+  const left = [...(old?.got || [])];
+  const fresh = book.chapters.map((c, k) => ({ ...c, after: book.chapters[k - 1]?.title }))
+    .filter(c => { const k = left.indexOf(c.title); if (k >= 0) left.splice(k, 1); return k < 0; });
+  const count = fresh.length === 1 ? '1 chapter' : `${fresh.length} chapters`;
+  if (fresh.length || !old) {
+    const extra = { source: job.url, got: [...(old?.got || []), ...fresh.map(c => c.title)] };
+    const n = await store(old || null, book, fresh, images.filter(m => fresh.some(c => c.html.includes(m.id))), extra);
+    if (n === cur || (!cur && !input.value.trim())) await openNovel(n);
+    else { drawSidebar(); toast(`Added ${count} to ${say(n.title)}`, 'Open', () => openNovel(n)); }
+    if (n === cur) toast(`Added ${count}`);
+  } else toast(`No new chapters for ${say(old.title)}`);
+  if (job.notes.length) dialog('Check this download', d => [...job.notes.map(t => h('p', { textContent: t })),
+    h('div', { className: 'row' }, h('button', { className: 'btn go', type: 'button', textContent: 'OK', onclick: () => d.close() }))]);
+}
+
 function pickFiles(accept, into) {
   const f = $('#file');
   f.accept = accept;
@@ -553,10 +622,13 @@ function drawComposer() {
   input.style.height = 'auto';
   input.style.height = Math.min(input.scrollHeight, innerHeight * 0.4) + 'px';
   const text = input.value.trim(), box = $('#matches'), count = cur?.chapters.length || 0;
-  input.placeholder = !cur ? 'Name a novel, or paste its first chapter' : count ? 'Next chapter' : 'Paste the first chapter';
+  input.placeholder = !cur ? (online ? 'Paste a link to a novel, or type a name' : 'Name a novel, or paste its first chapter') : count ? 'Next chapter' : 'Paste the first chapter';
   input.ariaLabel = input.placeholder;
   let hint = '', ready = true, hits = [];
-  if (!cur) { hint = !text ? '' : isChapter(text) ? 'Starts a new novel with this chapter' : `Starts a novel called “${say(text)}”`; ready = !!text; }
+  if (isLink(text)) {
+    ready = online && !working;
+    hint = ready ? 'Enter to download this novel' : online ? 'Another download is still running' : 'To download from a link, open the reader with start.py';
+  } else if (!cur) { hint = !text ? '' : isChapter(text) ? 'Starts a new novel with this chapter' : `Starts a novel called “${say(text)}”`; ready = !!text; }
   else if (!text) { ready = cur.pos.i + 1 < count; hint = ready ? `Enter for ${label(cur, cur.pos.i + 1)}` : count ? 'Last chapter so far. Paste the next one here.' : ''; }
   else if (isChapter(text)) hint = 'Enter to add this as a new chapter';
   else { hits = findChapters(text); ready = !!hits.length; hint = ready ? `Enter to go to ${label(cur, hits[0])}` : 'No chapter matches'; }
@@ -568,7 +640,11 @@ function drawComposer() {
 
 async function submit() {
   const text = input.value.trim();
-  if (!cur) {
+  if (isLink(text)) {
+    input.value = '';
+    drawComposer();
+    download(text).catch(oops);
+  } else if (!cur) {
     if (!text) return;
     const paste = isChapter(text);
     const n = await store(null, { title: paste ? 'Untitled novel' : text }, paste ? parsePaste(text) : []);
@@ -650,6 +726,9 @@ addEventListener('drop', e => {
   if (small()) document.body.classList.add('closed');
   applyPrefs();
   novels = await dbAll('novels');
+  const job = location.protocol === 'file:' ? null : await api('GET').catch(() => null);
+  online = job?.reader === 1;
   const n = novels.find(n => n.id === location.hash.slice(1));
   if (n) await openNovel(n); else goHome();
+  if (job?.job) follow().catch(oops);
 })().catch(oops);

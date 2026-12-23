@@ -99,6 +99,10 @@ body:not(.closed) #expand { display: none; }
 .send:disabled { opacity: .4; cursor: default; }
 #hint { margin: 5px 0; min-height: 17px; text-align: center; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #matches { position: absolute; bottom: calc(100% + 4px); left: 20px; right: 20px; }
+#job { display: flex; align-items: center; gap: 12px; padding: 8px 4px 12px; color: var(--soft); }
+#job span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+#job .spark { width: 22px; height: 22px; animation: spin 4s linear infinite; }
+@keyframes spin { to { rotate: 360deg; } }
 #greeting { display: none; }
 #chips { display: none; }
 .home #dock { margin: auto; padding-bottom: 14vh; max-width: 712px; }
