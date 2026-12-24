@@ -12,7 +12,7 @@ It runs in two ways, each with its own library:
 Set up once:
 
 1. **Website:** GitHub repository → Settings → Pages → Deploy from a branch → `claude/serene-newton-bc2lx4`, `/ (root)`. It appears at <https://theonlyjason.github.io/claudereader/>.
-2. **Account:** Supabase → Authentication → Users → Add user → Create new user, with Auto Confirm User on. Only one account can ever exist.
+2. **Private link:** the site has no password. Opening `https://theonlyjason.github.io/claudereader/#key=…` once signs a device in, and Settings → Copy private link gives it to you again. The key is the password of the only Supabase account, `owner@reader.invalid`; change that password to make old links stop working for new sign-ins.
 3. **Downloads:** make a [fine-grained GitHub token](https://github.com/settings/personal-access-tokens/new) for this repository only, with the Actions permission set to Read and write. Save it in Supabase → Edge Functions → Secrets as `GH_TOKEN`. When it expires, replace it there.
 
 Paste a link and press Enter. You can close the page; the novel is added the next time you open the reader. Some sites block requests from cloud servers. For those, download with `start.py`, then move the novel over with Settings → Save backup and Restore.

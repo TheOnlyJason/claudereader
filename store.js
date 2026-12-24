@@ -109,7 +109,11 @@ function cloudStore() {
     saveDelay: 2000,
     canDownload: () => true,
     user: async () => { const { data } = await sb.auth.getSession(); uid = data.session?.user.id || ''; return uid; },
-    signIn: async (email, password) => { uid = (await check(sb.auth.signInWithPassword({ email, password }))).user.id; },
+    signIn: async key => {
+      const { data, error } = await sb.auth.signInWithPassword({ email: 'owner@reader.invalid', password: key });
+      if (error) throw new Error(error.code === 'invalid_credentials' ? 'That link doesn’t work any more, or part of it is missing.' : error.message);
+      uid = data.user.id;
+    },
     signOut: () => sb.auth.signOut({ scope: 'local' }),
     novels: () => check(sb.from('novels').select('id,title,author,starred,opened,pos,chapters,source,got')),
     chapter: async id => check(sb.from('chapters').select('id,html').eq('id', id).maybeSingle()),

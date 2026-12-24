@@ -101,7 +101,12 @@ function openSettings() {
     h('div', { className: 'set' }, 'Library backup', h('div', { style: 'display:flex;gap:8px' },
       h('button', { className: 'btn', type: 'button', textContent: 'Save backup', onclick: () => saveBackup().catch(oops) }),
       h('button', { className: 'btn', type: 'button', textContent: 'Restore', onclick: () => { d.close(); pickFiles('.json', null); } }))),
-    onCloud ? h('div', { className: 'set' }, 'Account', h('button', { className: 'btn', type: 'button', textContent: 'Sign out', onclick: async () => { flush(); await lib.signOut(); location.reload(); } })) : null,
+    onCloud ? h('div', { className: 'set' }, 'This device', h('div', { style: 'display:flex;gap:8px' },
+      h('button', { className: 'btn', type: 'button', textContent: 'Copy private link', onclick: async e => {
+        const b = e.currentTarget;
+        try { await navigator.clipboard.writeText(privateLink()); b.textContent = 'Copied'; } catch { b.textContent = 'Copying was blocked'; }
+      } }),
+      h('button', { className: 'btn', type: 'button', textContent: 'Sign out', onclick: async () => { flush(); localStorage.removeItem('readerKey'); await lib.signOut(); location.reload(); } }))) : null,
     h('div', { className: 'row' }, h('button', { className: 'btn go', type: 'button', textContent: 'Done', onclick: () => d.close() })),
   ].filter(Boolean));
 }
@@ -679,22 +684,33 @@ addEventListener('drop', e => {
   importFiles([...e.dataTransfer.files], cur).catch(oops);
 });
 
-const signIn = () => new Promise(done => {
-  const email = h('input', { className: 'field', type: 'email', placeholder: 'Email', ariaLabel: 'Email', autocomplete: 'username', required: true });
-  const pass = h('input', { className: 'field', type: 'password', placeholder: 'Password', ariaLabel: 'Password', autocomplete: 'current-password', required: true });
-  const go = h('button', { className: 'btn go', textContent: 'Sign in' }), error = h('p', { className: 'danger', role: 'alert' });
-  const form = h('form', { id: 'login', html: I.spark }, h('h1', { textContent: 'Reader' }), email, pass, go, error);
+// The website has no password to type: a private link carries a long random key, and opening it once
+// signs the device in. The key sits after the #, which browsers never send to a server.
+const keyIn = text => (text.match(/#key=([\w-]+)/) || text.match(/^\s*([\w-]{30,})\s*$/))?.[1];
+const privateLink = () => `${location.origin}${location.pathname}#key=${localStorage.readerKey}`;
+async function useKey(key) {
+  await lib.signIn(key);
+  localStorage.readerKey = key;
+}
+const signIn = problem => new Promise(done => {
+  const field = h('input', { className: 'field', placeholder: 'Paste your private link', ariaLabel: 'Private link', autocomplete: 'off', required: true });
+  const go = h('button', { className: 'btn go', textContent: 'Open library' }), error = h('p', { className: 'danger', role: 'alert', textContent: problem || '' });
+  const form = h('form', { id: 'login', html: I.spark }, h('h1', { textContent: 'Reader' }),
+    h('p', { textContent: 'Open your private link on this device, or paste it here. You only need to do this once.' }), field, go, error);
   form.onsubmit = async e => {
     e.preventDefault();
+    const key = keyIn(field.value);
+    if (!key) { error.textContent = 'That isn’t the private link.'; return; }
     go.disabled = true;
     error.textContent = '';
-    try { await lib.signIn(email.value, pass.value); form.remove(); done(); }
+    try { await useKey(key); form.remove(); done(); }
     catch (err) { error.textContent = err.message; go.disabled = false; }
   };
   document.body.classList.add('signed-out');
   document.body.append(form);
-  email.focus();
+  field.focus();
 });
+addEventListener('hashchange', () => { if (onCloud && keyIn(location.hash)) location.reload(); });
 
 // Another device may have read on since this tab was last used.
 let hiddenAt = 0;
@@ -722,7 +738,11 @@ document.addEventListener('visibilitychange', async () => {
   if (onCloud) {
     await new Promise((ok, fail) => document.head.append(h('script', { src: 'vendor/supabase.js', onload: ok, onerror: () => fail(new Error('could not load')) })));
     lib = cloudStore();
-    if (!await lib.user()) await signIn();
+    const key = keyIn(location.hash);
+    if (key) history.replaceState(null, '', location.pathname);   // keep it out of the address bar and history
+    let problem = '';
+    if (key) await useKey(key).catch(e => { problem = e.message; });
+    if (!await lib.user()) await signIn(problem);
     document.body.classList.remove('signed-out');
   } else lib = localStore();
   novels = await lib.novels();
