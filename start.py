@@ -82,6 +82,10 @@ class Job:
                 found = re.search(r'— (.*?)\. Treat', line)
                 self.notes.append('This site isn’t officially supported, so check that nothing is missing'
                                   + (f' ({found[1]})' if found else ''))
+            elif line.startswith('reader: empty '):
+                count, first = json.loads(line[len('reader: empty '):])
+                self.notes.append(f'{count} of the chapters had no text on the site, starting with “{first}”. They are probably paid '
+                                  'or not public yet. Use “Check for new chapters” later to pick them up.')
             elif line == NOTHING_NEW:
                 nothing_new = True
             elif re.search(r'No chapters to download|found no chapter', line):

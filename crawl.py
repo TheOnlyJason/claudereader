@@ -1,4 +1,5 @@
 """Runs lightnovel-crawler for start.py, with guessing turned on for sites it has no crawler for."""
+import atexit
 import json
 import os
 import sys
@@ -54,9 +55,27 @@ def skip_known(exchange):
 
     ctx.chapters.list_ids = missing
 
+def report_empty():
+    # The crawler skips chapters without text, such as paid ones, and says nothing.
+    empty = []
+    original = ctx.crawler._chapter_came_back_empty
+
+    def noted(chapter, *args, **kwargs):
+        empty.append((chapter.serial, chapter.title))
+        return original(chapter, *args, **kwargs)
+
+    def report():
+        if empty:
+            print('reader: empty', json.dumps([len(empty), min(empty)[1]]), flush=True)
+
+    ctx.crawler._chapter_came_back_empty = noted
+    atexit.register(report)
+
+
 if __name__ == '__main__':
     from lncrawl import main
 
+    report_empty()
     if os.environ.get('READER_EXCHANGE'):
         skip_known(Path(os.environ['READER_EXCHANGE']))
     ctx.config.crawler.generic_fallback = True
