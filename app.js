@@ -61,8 +61,13 @@ const small = () => matchMedia('(max-width: 760px)').matches;
 /* ---------- Settings ---------- */
 
 const FONTS = { Serif: 'var(--serif)', Sans: 'var(--sans)', Mono: 'ui-monospace, Menlo, Consolas, monospace' };
-const prefs = { theme: 'System', font: 'Serif', size: 18, lead: 1.7, width: 44 };
-try { Object.assign(prefs, JSON.parse(localStorage.prefs || '{}')); } catch { /* keep defaults */ }
+const prefs = { theme: 'System', font: 'Serif', size: 16, lead: 1.65, width: 45, reveal: true, auto: true, v: 2 };
+try {
+  const saved = JSON.parse(localStorage.prefs || '{}');
+  // The first version saved its defaults too; only keep the values that were really chosen.
+  if (!saved.v) for (const [k, old] of [['size', 18], ['lead', 1.7], ['width', 44]]) if (saved[k] === old) delete saved[k];
+  Object.assign(prefs, saved, { v: 2 });
+} catch { /* keep defaults */ }
 const darkMq = matchMedia('(prefers-color-scheme: dark)');
 function applyPrefs() {
   const r = document.documentElement;
@@ -72,6 +77,7 @@ function applyPrefs() {
   r.style.setProperty('--lead', prefs.lead);
   r.style.setProperty('--measure', prefs.width + 'rem');
   localStorage.prefs = JSON.stringify(prefs);
+  if (!prefs.reveal) document.querySelectorAll('.reveal').forEach(p => p.classList.remove('reveal'));
   if (cur) goTo(cur.pos);
 }
 darkMq.onchange = applyPrefs;
@@ -87,7 +93,7 @@ function openSettings() {
     }))));
   const step = (name, key, by, min, max) => {
     const out = h('span', { textContent: prefs[key], style: 'min-width:3em;text-align:center;align-self:center' });
-    const go = d => { prefs[key] = Math.min(max, Math.max(min, +(prefs[key] + d).toFixed(1))); out.textContent = prefs[key]; applyPrefs(); };
+    const go = d => { prefs[key] = Math.min(max, Math.max(min, +(prefs[key] + d).toFixed(2))); out.textContent = prefs[key]; applyPrefs(); };
     return h('div', { className: 'set' }, name, h('div', { className: 'seg' },
       h('button', { type: 'button', textContent: '−', ariaLabel: `Decrease ${name}`, onclick: () => go(-by) }), out,
       h('button', { type: 'button', textContent: '+', ariaLabel: `Increase ${name}`, onclick: () => go(by) })));
@@ -96,8 +102,10 @@ function openSettings() {
     seg('Appearance', 'theme', ['System', 'Light', 'Dark'].map(x => [x, x])),
     seg('Font', 'font', Object.keys(FONTS).map(x => [x, x])),
     step('Text size', 'size', 1, 12, 32),
-    step('Line height', 'lead', 0.1, 1.2, 2.4),
-    seg('Width', 'width', [['Narrow', 36], ['Normal', 44], ['Wide', 60]]),
+    step('Line height', 'lead', 0.05, 1.2, 2.4),
+    seg('Width', 'width', [['Narrow', 36], ['Normal', 45], ['Wide', 60]]),
+    seg('Text appears as you scroll', 'reveal', [['On', true], ['Off', false]]),
+    seg('Load the next chapter by itself', 'auto', [['On', true], ['Off', false]]),
     h('div', { className: 'set' }, 'Library backup', h('div', { style: 'display:flex;gap:8px' },
       h('button', { className: 'btn', type: 'button', textContent: 'Save backup', onclick: () => saveBackup().catch(oops) }),
       h('button', { className: 'btn', type: 'button', textContent: 'Restore', onclick: () => { d.close(); pickFiles('.json', null); } }))),
@@ -245,6 +253,40 @@ function goHome() {
   if (!small()) input.focus();
 }
 
+/* ---------- Text that appears as you scroll ---------- */
+
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+const WORD = /\s*(?:[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]|[^\s\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]+)|\s+$/g;
+let streamAt = 0;   // when the paragraph after the current one may start
+
+function stream(el) {
+  const now = performance.now(), start = Math.max(now, Math.min(streamAt, now + 700));
+  const texts = [], walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  while (walk.nextNode()) if (walk.currentNode.data.trim() && !walk.currentNode.parentElement.closest('ruby, pre')) texts.push(walk.currentNode);
+  const swaps = texts.map(t => [t, t.data.match(WORD).map(w => h('span', { className: 'word', textContent: w }))]);
+  const words = swaps.flatMap(([, spans]) => spans);
+  const step = Math.min(18, 900 / words.length);
+  words.forEach((w, k) => { w.style.animationDelay = `${start - now + k * step}ms`; });
+  for (const [t, spans] of swaps) t.replaceWith(...spans);
+  if (!words.length) { el.style.animationDelay = `${start - now}ms`; el.classList.add('fade'); }
+  el.classList.add('in');
+  streamAt = start + words.length * step * 0.6;
+  // Put the plain text back afterwards, so selecting and long chapters stay smooth.
+  setTimeout(() => {
+    for (const [t, spans] of swaps) if (spans[0].isConnected) { spans[0].before(t); spans.forEach(w => w.remove()); }
+  }, start - now + words.length * step + 400);
+}
+
+const watcher = new IntersectionObserver(entries => {
+  for (const e of entries) {
+    const above = e.boundingClientRect.bottom < e.rootBounds.top;
+    if (!above && !e.isIntersecting) continue;
+    watcher.unobserve(e.target);
+    if (above || !e.target.closest('.reveal')) e.target.classList.add('in');
+    else stream(e.target);
+  }
+}, { root: scroller, rootMargin: '0px 0px -40px 0px' });
+
 /* ---------- Reading ---------- */
 
 async function imageUrl(n, id) {
@@ -281,6 +323,10 @@ async function buildTurn(n, i) {
       h('button', { className: 'icon', html: I.edit, title: 'Edit chapter', ariaLabel: 'Edit chapter', onclick: () => editChapter(n, i, rec) }),
       h('button', { className: 'icon', html: I.trash, title: 'Delete chapter', ariaLabel: 'Delete chapter', onclick: () => deleteChapter(n, i) })));
   turn.i = i;
+  if (prefs.reveal && !calm.matches) {
+    prose.classList.add('reveal');
+    for (const el of prose.children) watcher.observe(el);
+  }
   return turn;
 }
 
@@ -302,9 +348,14 @@ function frame() {
   ts.at(-1).style.minHeight = scroller.clientHeight + 'px';
 }
 
+let opening = false;   // the old chapters are still on screen, so scrolling says nothing about the new place
 async function openNovel(n, pos = n.pos) {
   flush();
   const mine = ++token;
+  opening = true;
+  try { await showNovel(n, pos, mine); } finally { if (mine === token) opening = false; }
+}
+async function showNovel(n, pos, mine) {
   if (cur !== n) { for (const u of imgUrls.values()) URL.revokeObjectURL(u); imgUrls = new Map(); input.value = ''; }
   cur = n;
   history.replaceState(null, '', '#' + n.id);
@@ -325,24 +376,34 @@ async function openNovel(n, pos = n.pos) {
 }
 const jump = i => openNovel(cur, { i, f: 0 }).catch(oops);
 
-let loading = false;
+// Adds the following chapter below the ones on screen.
+let growing = null;
+const grow = () => growing ??= (async () => {
+  const n = cur, i = shown.to + 1, mine = token;
+  const turn = await buildTurn(n, i);
+  if (mine !== token) return;
+  thread.append(turn);
+  shown.to = i;
+  frame();
+})().finally(() => { growing = null; });
+
+let gliding = 0;
+scroller.addEventListener('scrollend', () => { clearTimeout(gliding); gliding = 0; });
 async function next() {
-  const n = cur, i = n.pos.i + 1, mine = token;
-  if (loading) return;
-  if (i >= n.chapters.length) return toast('You’re all caught up. Paste the next chapter to keep going.');
-  if (i <= shown.to) return void turns().find(t => t.i === i).scrollIntoView({ behavior: 'smooth' });
-  loading = true;
-  try {
-    const turn = await buildTurn(n, i);
-    if (mine !== token) return;
-    turn.classList.add('fresh');
-    thread.append(turn);
-    shown.to = i;
-    frame();
-    setPos({ i, f: 0 });
-    turn.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
-  } finally { loading = false; }
+  const i = cur.pos.i + 1, mine = token;
+  if (i >= cur.chapters.length) return toast('You’re all caught up. Paste the next chapter to keep going.');
+  if (i > shown.to) await grow();
+  const turn = turns().find(t => t.i === i);
+  if (mine !== token || !turn) return;
+  turn.classList.add('fresh');
+  setPos({ i, f: 0 });
+  // Chapters passed on the way there don't count as the reading place.
+  clearTimeout(gliding);
+  gliding = setTimeout(() => { gliding = 0; }, 1000);
+  turn.scrollIntoView({ behavior: calm.matches ? 'auto' : 'smooth' });
 }
+
+let loading = false;
 async function earlier() {
   if (loading) return;
   loading = true;
@@ -378,8 +439,10 @@ scroller.onscroll = () => {
   ticking = true;
   requestAnimationFrame(() => {
     ticking = false;
-    const at = cur && turns().findLast((t, k) => k === 0 || t.offsetTop <= scroller.scrollTop + 60);
-    if (at) setPos({ i: at.i, f: Math.max(0, (scroller.scrollTop - at.offsetTop) / at.offsetHeight) });
+    const at = cur && !opening && turns().findLast((t, k) => k === 0 || t.offsetTop <= scroller.scrollTop + 60);
+    const last = turns().at(-1);
+    if (at && prefs.auto && shown.to + 1 < cur.chapters.length && last.querySelector('.actions').getBoundingClientRect().top < innerHeight * 1.5) grow().catch(oops);
+    if (at && !gliding) setPos({ i: at.i, f: Math.max(0, (scroller.scrollTop - at.offsetTop) / at.offsetHeight) });
   });
 };
 addEventListener('pagehide', flush);
@@ -405,7 +468,7 @@ function editChapter(n, i, rec) {
   dialog('Edit chapter', d => [title, body, buttons(d, 'Save', async () => {
     n.chapters[i].title = title.value.trim();
     await lib.add(n, [{ id: n.chapters[i].id, html: cleanHtml(body.innerHTML) }], []);
-    if (cur === n) await openNovel(n);
+    if (cur === n) await openNovel(n, i === n.pos.i ? n.pos : { i, f: 0 });
   })], true);
 }
 const deleteChapter = (n, i) => confirmBox('Delete chapter?', `“${label(n, i)}” will be removed.`, 'Delete', async () => {

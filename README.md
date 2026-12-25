@@ -32,7 +32,7 @@ The first run sets up the downloader ([lightnovel-crawler](https://github.com/ln
 - **From the web:** paste the link to a novel's main page (the one listing its chapters) and press Enter. Later, use the novel's menu → Check for new chapters.
 - **From a file:** drop in an EPUB or TXT file, or type a name and paste chapters into the box.
 - **Add chapters:** open the novel, then paste a chapter, or press **+** (or drop a file) to append another volume.
-- **Read on:** press Enter in the empty box for the next chapter.
+- **Read on:** keep scrolling, or press Enter in the empty box for the next chapter. Settings can turn off the text appearing as you scroll and the automatic next chapter.
 - **Jump:** type a chapter number or part of a title, or use the chapter button in the box.
 - **Shortcuts:** Ctrl/Cmd+K finds a novel, Ctrl/Cmd+B toggles the sidebar.
 
