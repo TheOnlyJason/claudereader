@@ -92,10 +92,15 @@ function cloudStore() {
     if (names.length) await check(files.remove(names));
   };
   const save = n => check(sb.from('novels').upsert(row(n)));
-  const add = async (n, chapters, images) => {
+  const add = async (n, chapters, images, progress) => {
     await each(images, 4, m => check(files.upload(`${folder(n)}/${m.id}`, m.blob, { contentType: m.blob.type || 'application/octet-stream', upsert: true })));
-    let batch = [], size = 0;
-    const send = async () => { if (batch.length) await check(sb.from('chapters').upsert(batch)); batch = []; size = 0; };
+    let batch = [], size = 0, sent = 0;
+    const send = async () => {
+      if (batch.length) await check(sb.from('chapters').upsert(batch));
+      sent += batch.length;
+      batch = []; size = 0;
+      progress?.(sent, chapters.length);
+    };
     for (const c of chapters) {
       batch.push({ id: c.id, novel: n.id, html: c.html });
       size += c.html.length;

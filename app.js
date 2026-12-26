@@ -479,8 +479,11 @@ const deleteChapter = (n, i) => confirmBox('Delete chapter?', `“${label(n, i)}
 
 /* ---------- Adding novels and chapters ---------- */
 
+let saving = 0;   // leaving now would lose the novel being added
+addEventListener('beforeunload', e => { if (saving) e.preventDefault(); });
+
 // Adds to `n`, or creates a novel when `n` is null.
-async function store(n, meta, chapters, images = [], extra = {}) {
+async function store(n, meta, chapters, images = [], extra = {}, progress) {
   const target = n || { id: uid(), title: meta.title || 'Untitled novel', author: meta.author || '', starred: false, opened: Date.now(), pos: { i: 0, f: 0 }, chapters: [] };
   const added = chapters.map(c => ({ id: uid(), title: c.title, html: c.html }));
   const list = [...target.chapters];
@@ -493,7 +496,8 @@ async function store(n, meta, chapters, images = [], extra = {}) {
     if (at < i) i++;
   });
   const updated = { ...target, ...extra, pos: { ...target.pos, i }, chapters: list };
-  await lib.add(updated, added, images);
+  saving++;
+  try { await lib.add(updated, added, images, progress); } finally { saving--; }
   Object.assign(target, updated);
   if (!n) novels.push(target);
   return target;
@@ -526,7 +530,7 @@ async function importFiles(files, into) {
       const fresh = into ? await onlyNew(into, book.chapters) : book.chapters;
       if (!fresh.length) { toast(`${say(into.title)} already has everything in this file`); continue; }
       const used = images.filter(m => fresh.some(c => c.html.includes(m.id)));
-      last = await store(into, { ...book, title: book.title || base }, fresh, used);
+      last = await store(into, { ...book, title: book.title || base }, fresh, used, {}, (k, all) => toast(`Adding ${say(file.name)}, ${k} of ${all}. Keep this page open…`));
       toast(`Added ${fresh.length} chapter${fresh.length > 1 ? 's' : ''} to ${say(last.title)}`);
     } catch (e) { failed++; console.error(e); toast(`${say(file.name)}: ${e.message}`); }
   }
@@ -561,14 +565,14 @@ const follow = () => navigator.locks.request('download', { ifAvailable: true }, 
       text.textContent = job.message + (job.total ? ` · ${job.done} of ${job.total}` : '');
       if (job.state === 'failed') { await lib.jobs.clear(); return dialog('Download failed', d => [h('p', { textContent: job.message }),
         h('div', { className: 'row' }, h('button', { className: 'btn go', type: 'button', textContent: 'OK', onclick: () => d.close() }))]); }
-      if (job.state === 'done') { text.textContent = 'Adding to your library…'; await receive(job); return await lib.jobs.clear(); }
+      if (job.state === 'done') { text.textContent = 'Adding to your library. Keep this page open…'; await receive(job, (k, all) => { text.textContent = `Adding to your library, ${k} of ${all}. Keep this page open…`; }); return await lib.jobs.clear(); }
       if (job.state === 'none') { toast('No new chapters'); return await lib.jobs.clear(); }
       await new Promise(ok => setTimeout(ok, lib.jobs.wait));
     }
   } finally { working = false; bar.hidden = true; }
 });
 
-async function receive(job) {
+async function receive(job, progress) {
   const images = [];
   const buf = await lib.jobs.file(job);
   const book = await parseEpub(buf, blob => { const id = uid(); images.push({ id, blob }); return id; });
@@ -582,7 +586,7 @@ async function receive(job) {
   const count = fresh.length === 1 ? '1 chapter' : `${fresh.length} chapters`;
   if (fresh.length || !old) {
     const extra = { source: job.url, got: [...(old?.got || []), ...fresh.map(c => c.title)] };
-    const n = await store(old || null, book, fresh, images.filter(m => fresh.some(c => c.html.includes(m.id))), extra);
+    const n = await store(old || null, book, fresh, images.filter(m => fresh.some(c => c.html.includes(m.id))), extra, progress);
     if (n === cur || (!cur && !input.value.trim())) await openNovel(n);
     else { drawSidebar(); toast(`Added ${count} to ${say(n.title)}`, 'Open', () => openNovel(n)); }
     if (n === cur) toast(`Added ${count}`);
